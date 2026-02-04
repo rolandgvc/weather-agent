@@ -20,3 +20,6 @@ The Weather Agent template showcases how to:
 ## Environment Variables
 
 - `OPENAI_API_KEY`: Your OpenAI API key. [https://platform.openai.com/api-keys](https://platform.openai.com/api-keys)
+
+## Mock PR
+This is a demo PR created for testing purposes.
