@@ -6,6 +6,7 @@ import { z } from 'zod';
 const llm = openai('gpt-4o');
 
 const agent = new Agent({
+  id: 'weather-activity-planner',
   name: 'Weather Agent',
   model: llm,
   instructions: `
@@ -62,6 +63,44 @@ const forecastSchema = z.object({
   location: z.string(),
 });
 
+type Forecast = z.infer<typeof forecastSchema>;
+
+const GeocodingResponseSchema = z.object({
+  results: z
+    .array(
+      z.object({
+        latitude: z.number(),
+        longitude: z.number(),
+        name: z.string(),
+      })
+    )
+    .optional(),
+});
+
+type GeocodingResponse = z.infer<typeof GeocodingResponseSchema>;
+
+const ForecastApiResponseSchema = z.object({
+  current: z.object({
+    time: z.string(),
+    precipitation: z.number().optional(),
+    weather_code: z.number(),
+  }),
+  hourly: z.object({
+    precipitation_probability: z.array(z.number()),
+    temperature_2m: z.array(z.number()),
+  }),
+});
+
+type ForecastApiResponse = z.infer<typeof ForecastApiResponseSchema>;
+
+async function fetchJson(url: string): Promise<unknown> {
+  const res = await fetch(url);
+  if (!res.ok) {
+    throw new Error(`WEATHER_UPSTREAM_ERROR: ${res.status} ${res.statusText} for ${url}`);
+  }
+  return await res.json();
+}
+
 function getWeatherCondition(code: number): string {
   const conditions: Record<number, string> = {
     0: 'Clear sky',
@@ -88,48 +127,43 @@ const fetchWeather = createStep({
   id: 'fetch-weather',
   description: 'Fetches weather forecast for a given city',
   inputSchema: z.object({
-    city: z.string().describe('The city to get the weather for'),
+    city: z.string().min(1).describe('The city to get the weather for'),
   }),
   outputSchema: forecastSchema,
   execute: async ({ inputData }) => {
     if (!inputData) {
-      throw new Error('Input data not found');
+      throw new Error('WEATHER_INVALID_INPUT: Input data not found');
     }
 
-    const geocodingUrl = `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(inputData.city)}&count=1`;
-    const geocodingResponse = await fetch(geocodingUrl);
-    const geocodingData = (await geocodingResponse.json()) as {
-      results: { latitude: number; longitude: number; name: string }[];
-    };
+    const city = inputData.city.trim();
+
+    const geocodingUrl = `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(city)}&count=1`;
+    const geocodingJson = await fetchJson(geocodingUrl);
+    const geocodingData: GeocodingResponse = GeocodingResponseSchema.parse(geocodingJson);
 
     if (!geocodingData.results?.[0]) {
-      throw new Error(`Location '${inputData.city}' not found`);
+      throw new Error(`WEATHER_NOT_FOUND: Location '${city}' not found`);
     }
 
     const { latitude, longitude, name } = geocodingData.results[0];
 
-    const weatherUrl = `https://api.open-meteo.com/v1/forecast?latitude=${latitude}&longitude=${longitude}&current=precipitation,weathercode&timezone=auto,&hourly=precipitation_probability,temperature_2m`;
-    const response = await fetch(weatherUrl);
-    const data = (await response.json()) as {
-      current: {
-        time: string;
-        precipitation: number;
-        weathercode: number;
-      };
-      hourly: {
-        precipitation_probability: number[];
-        temperature_2m: number[];
-      };
-    };
+    // NOTE: Open-Meteo uses weather_code and timezone=auto (no trailing comma).
+    const weatherUrl = `https://api.open-meteo.com/v1/forecast?latitude=${latitude}&longitude=${longitude}&current=precipitation,weather_code&timezone=auto&hourly=precipitation_probability,temperature_2m`;
+    const weatherJson = await fetchJson(weatherUrl);
+    const data: ForecastApiResponse = ForecastApiResponseSchema.parse(weatherJson);
 
-    const forecast = {
-      date: new Date().toISOString(),
+    if (!data.hourly.temperature_2m.length || !data.hourly.precipitation_probability.length) {
+      throw new Error('WEATHER_UPSTREAM_ERROR: Missing hourly forecast arrays');
+    }
+
+    const forecast: Forecast = forecastSchema.parse({
+      date: data.current.time,
       maxTemp: Math.max(...data.hourly.temperature_2m),
       minTemp: Math.min(...data.hourly.temperature_2m),
-      condition: getWeatherCondition(data.current.weathercode),
-      precipitationChance: data.hourly.precipitation_probability.reduce((acc, curr) => Math.max(acc, curr), 0),
-      location: inputData.city,
-    };
+      condition: getWeatherCondition(data.current.weather_code),
+      precipitationChance: Math.max(...data.hourly.precipitation_probability),
+      location: name,
+    });
 
     return forecast;
   },
@@ -143,15 +177,21 @@ const planActivities = createStep({
     activities: z.string(),
   }),
   execute: async ({ inputData }) => {
-    const forecast = inputData;
-
-    if (!forecast) {
-      throw new Error('Forecast data not found');
+    if (!inputData) {
+      throw new Error('WEATHER_INVALID_INPUT: Forecast data not found');
     }
 
-    const prompt = `Based on the following weather forecast for ${forecast.location}, suggest appropriate activities:
-      ${JSON.stringify(forecast, null, 2)}
-      `;
+    // Gate: ensure step contract is satisfied before calling the LLM.
+    const forecast = forecastSchema.parse(inputData);
+
+    const prompt = [
+      `Based on the following weather forecast for ${forecast.location}, suggest appropriate activities.`,
+      '',
+      'Forecast JSON (trusted, from Open-Meteo):',
+      '```json',
+      JSON.stringify(forecast, null, 2),
+      '```',
+    ].join('\n');
 
     const response = await agent.stream([
       {
@@ -161,14 +201,12 @@ const planActivities = createStep({
     ]);
 
     let activitiesText = '';
-
     for await (const chunk of response.textStream) {
-      process.stdout.write(chunk);
       activitiesText += chunk;
     }
 
     return {
-      activities: activitiesText,
+      activities: activitiesText.trim(),
     };
   },
 });
@@ -176,7 +214,7 @@ const planActivities = createStep({
 const weatherWorkflow = createWorkflow({
   id: 'weather-workflow',
   inputSchema: z.object({
-    city: z.string().describe('The city to get the weather for'),
+    city: z.string().min(1).describe('The city to get the weather for'),
   }),
   outputSchema: z.object({
     activities: z.string(),
