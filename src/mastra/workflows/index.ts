@@ -3,6 +3,41 @@ import { Agent } from '@mastra/core/agent';
 import { createStep, createWorkflow } from '@mastra/core/workflows';
 import { z } from 'zod';
 
+
+const geocodingResponseSchema = z.object({
+  results: z
+    .array(
+      z.object({
+        latitude: z.number(),
+        longitude: z.number(),
+        name: z.string(),
+      }),
+    )
+    .optional(),
+});
+
+type GeocodingResponse = z.infer<typeof geocodingResponseSchema>;
+
+const weatherResponseSchema = z.object({
+  current: z.object({
+    time: z.string(),
+    precipitation: z.number(),
+    weathercode: z.number(),
+  }),
+  hourly: z.object({
+    precipitation_probability: z.array(z.number()),
+    temperature_2m: z.array(z.number()),
+  }),
+});
+
+type WeatherResponse = z.infer<typeof weatherResponseSchema>;
+
+function assertOk(response: Response, url: string): void {
+  if (!response.ok) {
+    throw new Error(`Request failed (${response.status}) for ${url}`);
+  }
+}
+
 const llm = openai('gpt-4o');
 
 const agent = new Agent({
@@ -39,6 +74,36 @@ const agent = new Agent({
 
         ⚠️ SPECIAL CONSIDERATIONS
         • [Any relevant weather warnings, UV index, wind conditions, etc.]
+
+        Example (single day):
+
+        📅 Tuesday, March 12, 2026
+        ═══════════════════════════
+
+        🌡️ WEATHER SUMMARY
+        • Conditions: Light rain
+        • Temperature: 8°C/46°F to 12°C/54°F
+        • Precipitation: 70% chance
+
+        🌅 MORNING ACTIVITIES
+        Outdoor:
+        • Riverside Walk (Central River Path) - Short loop with covered viewpoints
+          Best timing: 09:30–10:30
+          Note: Wear waterproof shoes; avoid slippery boardwalk sections
+
+        🌞 AFTERNOON ACTIVITIES
+        Outdoor:
+        • Market Visit (Old Town Square) - Browse stalls between showers
+          Best timing: 13:00–14:30
+          Note: Bring a compact umbrella; prioritize arcades/covered lanes
+
+
+        🏠 INDOOR ALTERNATIVES
+        • City History Museum - Exhibits and a café nearby
+          Ideal for: steady rain or thunderstorms
+
+        ⚠️ SPECIAL CONSIDERATIONS
+        • Gusty wind possible—secure hats/hoods and avoid exposed ridgelines
 
         Guidelines:
         - Suggest 2-3 time-specific outdoor activities per day
@@ -84,6 +149,28 @@ function getWeatherCondition(code: number): string {
   return conditions[code] || 'Unknown';
 }
 
+function validateActivityPlanFormat(text: string): { ok: true } | { ok: false; reason: string } {
+  const requiredMarkers = [
+    '🌡️ WEATHER SUMMARY',
+    '🌅 MORNING ACTIVITIES',
+    '🌞 AFTERNOON ACTIVITIES',
+    '🏠 INDOOR ALTERNATIVES',
+    '⚠️ SPECIAL CONSIDERATIONS',
+  ];
+
+  const missing = requiredMarkers.filter((m) => !text.includes(m));
+  if (missing.length > 0) {
+    return { ok: false, reason: `Missing section(s): ${missing.join(', ')}` };
+  }
+
+  // Basic date header check (starts with the calendar emoji somewhere near the top)
+  if (!text.trimStart().startsWith('📅')) {
+    return { ok: false, reason: 'Missing date header line starting with 📅' };
+  }
+
+  return { ok: true };
+}
+
 const fetchWeather = createStep({
   id: 'fetch-weather',
   description: 'Fetches weather forecast for a given city',
@@ -98,29 +185,23 @@ const fetchWeather = createStep({
 
     const geocodingUrl = `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(inputData.city)}&count=1`;
     const geocodingResponse = await fetch(geocodingUrl);
-    const geocodingData = (await geocodingResponse.json()) as {
-      results: { latitude: number; longitude: number; name: string }[];
-    };
+    assertOk(geocodingResponse, geocodingUrl);
 
-    if (!geocodingData.results?.[0]) {
+    const geocodingJson = (await geocodingResponse.json()) as unknown;
+    const geocodingParsed: GeocodingResponse = geocodingResponseSchema.parse(geocodingJson);
+
+    if (!geocodingParsed.results?.[0]) {
       throw new Error(`Location '${inputData.city}' not found`);
     }
 
-    const { latitude, longitude, name } = geocodingData.results[0];
+    const { latitude, longitude, name } = geocodingParsed.results[0];
 
     const weatherUrl = `https://api.open-meteo.com/v1/forecast?latitude=${latitude}&longitude=${longitude}&current=precipitation,weathercode&timezone=auto,&hourly=precipitation_probability,temperature_2m`;
-    const response = await fetch(weatherUrl);
-    const data = (await response.json()) as {
-      current: {
-        time: string;
-        precipitation: number;
-        weathercode: number;
-      };
-      hourly: {
-        precipitation_probability: number[];
-        temperature_2m: number[];
-      };
-    };
+    const weatherResponse = await fetch(weatherUrl);
+    assertOk(weatherResponse, weatherUrl);
+
+    const weatherJson = (await weatherResponse.json()) as unknown;
+    const data: WeatherResponse = weatherResponseSchema.parse(weatherJson);
 
     const forecast = {
       date: new Date().toISOString(),
@@ -167,9 +248,34 @@ const planActivities = createStep({
       activitiesText += chunk;
     }
 
-    return {
-      activities: activitiesText,
-    };
+    const formatCheck = validateActivityPlanFormat(activitiesText);
+    if (formatCheck.ok) {
+      return { activities: activitiesText };
+    }
+
+    // Single retry with explicit correction instruction.
+    const retryPrompt = `Your previous answer did not follow the required format (${formatCheck.reason}).\n\nRewrite the activity plan using the exact required headers/emoji/template and output ONLY the formatted plan.\n\nForecast:\n${JSON.stringify(
+      forecast,
+      null,
+      2,
+    )}`;
+
+    const retryResponse = await agent.stream([
+      { role: 'user', content: retryPrompt },
+    ]);
+
+    let retriedText = '';
+    for await (const chunk of retryResponse.textStream) {
+      process.stdout.write(chunk);
+      retriedText += chunk;
+    }
+
+    const retryCheck = validateActivityPlanFormat(retriedText);
+    if (!retryCheck.ok) {
+      throw new Error(`LLM output failed format validation after retry: ${retryCheck.reason}`);
+    }
+
+    return { activities: retriedText };
   },
 });
 
