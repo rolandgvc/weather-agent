@@ -1,0 +1,1 @@
+# Contributing\n\nThank you for your interest in contributing to the Weather Agent!\n\n## Getting Started\n\n1. Fork the repository\n2. Create a feature branch\n3. Make your changes\n4. Submit a pull request\n\n## Code Style\n\nPlease follow the existing code style and conventions.
