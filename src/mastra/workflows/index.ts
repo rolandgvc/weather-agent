@@ -62,6 +62,8 @@ const forecastSchema = z.object({
   location: z.string(),
 });
 
+type StepId = 'fetch-weather' | 'plan-activities';
+
 function getWeatherCondition(code: number): string {
   const conditions: Record<number, string> = {
     0: 'Clear sky',
@@ -84,6 +86,59 @@ function getWeatherCondition(code: number): string {
   return conditions[code] || 'Unknown';
 }
 
+const geocodingResponseSchema = z.object({
+  results: z
+    .array(
+      z.object({
+        latitude: z.number(),
+        longitude: z.number(),
+        name: z.string(),
+      }),
+    )
+    .optional(),
+});
+
+type GeocodingResponse = z.infer<typeof geocodingResponseSchema>;
+
+const weatherResponseSchema = z.object({
+  current: z.object({
+    time: z.string(),
+    precipitation: z.number().optional(),
+    weathercode: z.number(),
+  }),
+  hourly: z.object({
+    precipitation_probability: z.array(z.number()),
+    temperature_2m: z.array(z.number()),
+  }),
+});
+
+type WeatherResponse = z.infer<typeof weatherResponseSchema>;
+
+async function fetchJson<T>({
+  url,
+  step,
+  schema,
+}: {
+  url: string;
+  step: StepId;
+  schema: z.ZodType<T>;
+}): Promise<T> {
+  const res = await fetch(url);
+  if (!res.ok) {
+    throw new Error(`[${step}] HTTP ${res.status} when calling ${url}`);
+  }
+
+  const json = await res.json();
+  const parsed = schema.safeParse(json);
+  if (!parsed.success) {
+    throw new Error(
+      `[${step}] Unexpected response shape from ${url}: ${parsed.error.message}`,
+    );
+  }
+
+  return parsed.data;
+}
+
 const fetchWeather = createStep({
   id: 'fetch-weather',
   description: 'Fetches weather forecast for a given city',
@@ -93,43 +148,45 @@ const fetchWeather = createStep({
   outputSchema: forecastSchema,
   execute: async ({ inputData }) => {
     if (!inputData) {
-      throw new Error('Input data not found');
+      throw new Error("[fetch-weather] Input data not found");
     }
 
     const geocodingUrl = `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(inputData.city)}&count=1`;
-    const geocodingResponse = await fetch(geocodingUrl);
-    const geocodingData = (await geocodingResponse.json()) as {
-      results: { latitude: number; longitude: number; name: string }[];
-    };
+    const geocodingData = await fetchJson<GeocodingResponse>({
+      url: geocodingUrl,
+      step: 'fetch-weather',
+      schema: geocodingResponseSchema,
+    });
 
     if (!geocodingData.results?.[0]) {
-      throw new Error(`Location '${inputData.city}' not found`);
+      throw new Error(`[fetch-weather] Location '${inputData.city}' not found`);
     }
 
-    const { latitude, longitude, name } = geocodingData.results[0];
+    const { latitude, longitude } = geocodingData.results[0];
 
-    const weatherUrl = `https://api.open-meteo.com/v1/forecast?latitude=${latitude}&longitude=${longitude}&current=precipitation,weathercode&timezone=auto,&hourly=precipitation_probability,temperature_2m`;
-    const response = await fetch(weatherUrl);
-    const data = (await response.json()) as {
-      current: {
-        time: string;
-        precipitation: number;
-        weathercode: number;
-      };
-      hourly: {
-        precipitation_probability: number[];
-        temperature_2m: number[];
-      };
-    };
+    // NOTE: keep the response small and deterministic by requesting only what we need.
+    const weatherUrl = `https://api.open-meteo.com/v1/forecast?latitude=${latitude}&longitude=${longitude}&current=precipitation,weathercode&timezone=auto&hourly=precipitation_probability,temperature_2m`;
+    const data = await fetchJson<WeatherResponse>({
+      url: weatherUrl,
+      step: 'fetch-weather',
+      schema: weatherResponseSchema,
+    });
 
-    const forecast = {
+    if (data.hourly.temperature_2m.length === 0) {
+      throw new Error('[fetch-weather] Missing hourly.temperature_2m values');
+    }
+    if (data.hourly.precipitation_probability.length === 0) {
+      throw new Error('[fetch-weather] Missing hourly.precipitation_probability values');
+    }
+
+    const forecast = forecastSchema.parse({
       date: new Date().toISOString(),
       maxTemp: Math.max(...data.hourly.temperature_2m),
       minTemp: Math.min(...data.hourly.temperature_2m),
       condition: getWeatherCondition(data.current.weathercode),
-      precipitationChance: data.hourly.precipitation_probability.reduce((acc, curr) => Math.max(acc, curr), 0),
+      precipitationChance: Math.max(...data.hourly.precipitation_probability),
       location: inputData.city,
-    };
+    });
 
     return forecast;
   },
@@ -149,9 +206,11 @@ const planActivities = createStep({
       throw new Error('Forecast data not found');
     }
 
-    const prompt = `Based on the following weather forecast for ${forecast.location}, suggest appropriate activities:
-      ${JSON.stringify(forecast, null, 2)}
-      `;
+    const prompt = `Based on the following weather forecast for ${forecast.location}, suggest appropriate activities.
+
+WEATHER_FORECAST_JSON:
+${JSON.stringify(forecast, null, 2)}
+`;
 
     const response = await agent.stream([
       {
@@ -167,8 +226,18 @@ const planActivities = createStep({
       activitiesText += chunk;
     }
 
+    const trimmed = activitiesText.trim();
+    if (!trimmed) {
+      throw new Error('[plan-activities] Model returned empty activity plan');
+    }
+    if (!trimmed.includes('WEATHER SUMMARY')) {
+      throw new Error(
+        "[plan-activities] Activity plan did not include required 'WEATHER SUMMARY' section",
+      );
+    }
+
     return {
-      activities: activitiesText,
+      activities: trimmed,
     };
   },
 });
