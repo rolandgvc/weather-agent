@@ -62,6 +62,35 @@ const forecastSchema = z.object({
   location: z.string(),
 });
 
+
+const geocodingResponseSchema = z.object({
+  results: z
+    .array(
+      z.object({
+        latitude: z.number(),
+        longitude: z.number(),
+        name: z.string(),
+      }),
+    )
+    .optional(),
+});
+
+type GeocodingResponse = z.infer<typeof geocodingResponseSchema>;
+
+const openMeteoForecastSchema = z.object({
+  current: z.object({
+    time: z.string(),
+    precipitation: z.number().optional(),
+    weathercode: z.number(),
+  }),
+  hourly: z.object({
+    precipitation_probability: z.array(z.number()).nonempty(),
+    temperature_2m: z.array(z.number()).nonempty(),
+  }),
+});
+
+type OpenMeteoForecastResponse = z.infer<typeof openMeteoForecastSchema>;
+
 function getWeatherCondition(code: number): string {
   const conditions: Record<number, string> = {
     0: 'Clear sky',
@@ -98,29 +127,49 @@ const fetchWeather = createStep({
 
     const geocodingUrl = `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(inputData.city)}&count=1`;
     const geocodingResponse = await fetch(geocodingUrl);
-    const geocodingData = (await geocodingResponse.json()) as {
-      results: { latitude: number; longitude: number; name: string }[];
-    };
+
+    if (!geocodingResponse.ok) {
+      throw new Error(
+        `Geocoding request failed for city '${inputData.city}' (status ${geocodingResponse.status})`,
+      );
+    }
+
+    const geocodingJson = (await geocodingResponse.json()) as unknown;
+    const geocodingParsed = geocodingResponseSchema.safeParse(geocodingJson);
+
+    if (!geocodingParsed.success) {
+      throw new Error(
+        `Geocoding response schema mismatch for city '${inputData.city}': ${geocodingParsed.error.message}`,
+      );
+    }
+
+    const geocodingData: GeocodingResponse = geocodingParsed.data;
 
     if (!geocodingData.results?.[0]) {
       throw new Error(`Location '${inputData.city}' not found`);
     }
 
-    const { latitude, longitude, name } = geocodingData.results[0];
+    const { latitude, longitude } = geocodingData.results[0];
 
     const weatherUrl = `https://api.open-meteo.com/v1/forecast?latitude=${latitude}&longitude=${longitude}&current=precipitation,weathercode&timezone=auto,&hourly=precipitation_probability,temperature_2m`;
     const response = await fetch(weatherUrl);
-    const data = (await response.json()) as {
-      current: {
-        time: string;
-        precipitation: number;
-        weathercode: number;
-      };
-      hourly: {
-        precipitation_probability: number[];
-        temperature_2m: number[];
-      };
-    };
+
+    if (!response.ok) {
+      throw new Error(
+        `Forecast request failed for city '${inputData.city}' (status ${response.status})`,
+      );
+    }
+
+    const forecastJson = (await response.json()) as unknown;
+    const forecastParsed = openMeteoForecastSchema.safeParse(forecastJson);
+
+    if (!forecastParsed.success) {
+      throw new Error(
+        `Forecast response schema mismatch for city '${inputData.city}': ${forecastParsed.error.message}`,
+      );
+    }
+
+    const data: OpenMeteoForecastResponse = forecastParsed.data;
 
     const forecast = {
       date: new Date().toISOString(),
