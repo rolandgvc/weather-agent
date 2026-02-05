@@ -49,6 +49,34 @@ const agent = new Agent({
         - Consider activity intensity based on temperature
         - Keep descriptions concise but informative
 
+        Example (format only, content can vary by location):
+        📅 Monday, January 1, 2026
+        ═══════════════════════════
+
+        🌡️ WEATHER SUMMARY
+        • Conditions: Clear skies
+        • Temperature: 5°C/41°F to 12°C/54°F
+        • Precipitation: 10% chance
+
+        🌅 MORNING ACTIVITIES
+        Outdoor:
+        • Riverside Walk - Scenic loop along the central river path
+          Best timing: 8:00 AM–10:00 AM
+          Note: Cool temperatures; bring a light jacket
+
+        🌞 AFTERNOON ACTIVITIES
+        Outdoor:
+        • City Park Picnic - Grassy lawns near the main fountain
+          Best timing: 1:00 PM–3:00 PM
+          Note: Plenty of sun; pack sunscreen
+
+        🏠 INDOOR ALTERNATIVES
+        • Art Museum Visit - Downtown modern art gallery
+          Ideal for: Unexpected rain showers
+
+        ⚠️ SPECIAL CONSIDERATIONS
+        • Light winds; mornings feel cooler than the high temperature
+
         Maintain this exact formatting for consistency, using the emoji and section headers as shown.
       `,
 });
