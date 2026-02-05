@@ -20,3 +20,5 @@ The Weather Agent template showcases how to:
 ## Environment Variables
 
 - `OPENAI_API_KEY`: Your OpenAI API key. [https://platform.openai.com/api-keys](https://platform.openai.com/api-keys)
+- `INTROSPECTION_TOKEN`: Introspection API token for trace export.
+- `INTROSPECTION_SERVICE_NAME`: Optional override for the service name (defaults to `weather-activity-planner`).

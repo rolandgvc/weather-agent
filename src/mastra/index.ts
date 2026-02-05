@@ -1,3 +1,4 @@
+import "./telemetry";
 import { Mastra } from '@mastra/core/mastra';
 import { PinoLogger } from '@mastra/loggers';
 import { weatherWorkflow } from './workflows';
