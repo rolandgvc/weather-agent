@@ -98,6 +98,11 @@ const fetchWeather = createStep({
 
     const geocodingUrl = `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(inputData.city)}&count=1`;
     const geocodingResponse = await fetch(geocodingUrl);
+
+    if (!geocodingResponse.ok) {
+      throw new Error(`Geocoding request failed (${geocodingResponse.status}) for '${inputData.city}'`);
+    }
+
     const geocodingData = (await geocodingResponse.json()) as {
       results: { latitude: number; longitude: number; name: string }[];
     };
@@ -108,8 +113,17 @@ const fetchWeather = createStep({
 
     const { latitude, longitude, name } = geocodingData.results[0];
 
+    if (latitude === undefined || longitude === undefined) {
+      throw new Error(`Geocoding response missing coordinates for '${inputData.city}'`);
+    }
+
     const weatherUrl = `https://api.open-meteo.com/v1/forecast?latitude=${latitude}&longitude=${longitude}&current=precipitation,weathercode&timezone=auto,&hourly=precipitation_probability,temperature_2m`;
     const response = await fetch(weatherUrl);
+
+    if (!response.ok) {
+      throw new Error(`Forecast request failed (${response.status}) for '${inputData.city}'`);
+    }
+
     const data = (await response.json()) as {
       current: {
         time: string;
@@ -121,6 +135,14 @@ const fetchWeather = createStep({
         temperature_2m: number[];
       };
     };
+
+    if (
+      !data.current ||
+      !data.hourly?.temperature_2m?.length ||
+      !data.hourly?.precipitation_probability?.length
+    ) {
+      throw new Error(`Forecast data incomplete for '${inputData.city}'`);
+    }
 
     const forecast = {
       date: new Date().toISOString(),
