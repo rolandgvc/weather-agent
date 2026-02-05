@@ -62,6 +62,22 @@ const forecastSchema = z.object({
   location: z.string(),
 });
 
+const requiredActivitySections = [
+  'WEATHER SUMMARY',
+  'MORNING ACTIVITIES',
+  'AFTERNOON ACTIVITIES',
+  'INDOOR ALTERNATIVES',
+  'SPECIAL CONSIDERATIONS',
+];
+
+function assertActivityPlanFormat(activities: string): void {
+  const missingSections = requiredActivitySections.filter((section) => !activities.includes(section));
+
+  if (missingSections.length > 0) {
+    throw new Error(`Activity plan missing required sections: ${missingSections.join(', ')}`);
+  }
+}
+
 function getWeatherCondition(code: number): string {
   const conditions: Record<number, string> = {
     0: 'Clear sky',
@@ -166,6 +182,8 @@ const planActivities = createStep({
       process.stdout.write(chunk);
       activitiesText += chunk;
     }
+
+    assertActivityPlanFormat(activitiesText);
 
     return {
       activities: activitiesText,
