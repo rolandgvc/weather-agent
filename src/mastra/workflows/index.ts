@@ -1,9 +1,13 @@
 import { openai } from '@ai-sdk/openai';
 import { Agent } from '@mastra/core/agent';
 import { createStep, createWorkflow } from '@mastra/core/workflows';
+import { SpanStatusCode, trace } from '@opentelemetry/api';
 import { z } from 'zod';
 
 const llm = openai('gpt-4o');
+
+const tracer = trace.getTracer('weather-workflow');
+
 
 const agent = new Agent({
   name: 'Weather Agent',
@@ -91,48 +95,62 @@ const fetchWeather = createStep({
     city: z.string().describe('The city to get the weather for'),
   }),
   outputSchema: forecastSchema,
-  execute: async ({ inputData }) => {
-    if (!inputData) {
-      throw new Error('Input data not found');
-    }
+  execute: async ({ inputData }) =>
+    tracer.startActiveSpan('workflow.fetch-weather', async (span) => {
+      span.setAttribute('workflow.step', 'fetch-weather');
 
-    const geocodingUrl = `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(inputData.city)}&count=1`;
-    const geocodingResponse = await fetch(geocodingUrl);
-    const geocodingData = (await geocodingResponse.json()) as {
-      results: { latitude: number; longitude: number; name: string }[];
-    };
+      try {
+        if (!inputData) {
+          throw new Error('Input data not found');
+        }
 
-    if (!geocodingData.results?.[0]) {
-      throw new Error(`Location '${inputData.city}' not found`);
-    }
+        const geocodingUrl = `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(inputData.city)}&count=1`;
+        const geocodingResponse = await fetch(geocodingUrl);
+        const geocodingData = (await geocodingResponse.json()) as {
+          results: { latitude: number; longitude: number; name: string }[];
+        };
 
-    const { latitude, longitude, name } = geocodingData.results[0];
+        if (!geocodingData.results?.[0]) {
+          throw new Error(`Location '${inputData.city}' not found`);
+        }
 
-    const weatherUrl = `https://api.open-meteo.com/v1/forecast?latitude=${latitude}&longitude=${longitude}&current=precipitation,weathercode&timezone=auto,&hourly=precipitation_probability,temperature_2m`;
-    const response = await fetch(weatherUrl);
-    const data = (await response.json()) as {
-      current: {
-        time: string;
-        precipitation: number;
-        weathercode: number;
-      };
-      hourly: {
-        precipitation_probability: number[];
-        temperature_2m: number[];
-      };
-    };
+        const { latitude, longitude, name } = geocodingData.results[0];
 
-    const forecast = {
-      date: new Date().toISOString(),
-      maxTemp: Math.max(...data.hourly.temperature_2m),
-      minTemp: Math.min(...data.hourly.temperature_2m),
-      condition: getWeatherCondition(data.current.weathercode),
-      precipitationChance: data.hourly.precipitation_probability.reduce((acc, curr) => Math.max(acc, curr), 0),
-      location: inputData.city,
-    };
+        const weatherUrl = `https://api.open-meteo.com/v1/forecast?latitude=${latitude}&longitude=${longitude}&current=precipitation,weathercode&timezone=auto,&hourly=precipitation_probability,temperature_2m`;
+        const response = await fetch(weatherUrl);
+        const data = (await response.json()) as {
+          current: {
+            time: string;
+            precipitation: number;
+            weathercode: number;
+          };
+          hourly: {
+            precipitation_probability: number[];
+            temperature_2m: number[];
+          };
+        };
 
-    return forecast;
-  },
+        const forecast = {
+          date: new Date().toISOString(),
+          maxTemp: Math.max(...data.hourly.temperature_2m),
+          minTemp: Math.min(...data.hourly.temperature_2m),
+          condition: getWeatherCondition(data.current.weathercode),
+          precipitationChance: data.hourly.precipitation_probability.reduce((acc, curr) => Math.max(acc, curr), 0),
+          location: inputData.city,
+        };
+
+        return forecast;
+      } catch (error) {
+        span.recordException(error as Error);
+        span.setStatus({
+          code: SpanStatusCode.ERROR,
+          message: error instanceof Error ? error.message : String(error),
+        });
+        throw error;
+      } finally {
+        span.end();
+      }
+    }),
 });
 
 const planActivities = createStep({
@@ -142,35 +160,54 @@ const planActivities = createStep({
   outputSchema: z.object({
     activities: z.string(),
   }),
-  execute: async ({ inputData }) => {
-    const forecast = inputData;
+  execute: async ({ inputData }) =>
+    tracer.startActiveSpan('workflow.plan-activities', async (span) => {
+      span.setAttribute('workflow.step', 'plan-activities');
+      span.setAttributes({
+        'gen_ai.system': 'openai',
+        'gen_ai.request.model': 'gpt-4o',
+        'gen_ai.operation.name': 'plan-activities',
+      });
 
-    if (!forecast) {
-      throw new Error('Forecast data not found');
-    }
+      try {
+        const forecast = inputData;
 
-    const prompt = `Based on the following weather forecast for ${forecast.location}, suggest appropriate activities:
+        if (!forecast) {
+          throw new Error('Forecast data not found');
+        }
+
+        const prompt = `Based on the following weather forecast for ${forecast.location}, suggest appropriate activities:
       ${JSON.stringify(forecast, null, 2)}
       `;
 
-    const response = await agent.stream([
-      {
-        role: 'user',
-        content: prompt,
-      },
-    ]);
+        const response = await agent.stream([
+          {
+            role: 'user',
+            content: prompt,
+          },
+        ]);
 
-    let activitiesText = '';
+        let activitiesText = '';
 
-    for await (const chunk of response.textStream) {
-      process.stdout.write(chunk);
-      activitiesText += chunk;
-    }
+        for await (const chunk of response.textStream) {
+          process.stdout.write(chunk);
+          activitiesText += chunk;
+        }
 
-    return {
-      activities: activitiesText,
-    };
-  },
+        return {
+          activities: activitiesText,
+        };
+      } catch (error) {
+        span.recordException(error as Error);
+        span.setStatus({
+          code: SpanStatusCode.ERROR,
+          message: error instanceof Error ? error.message : String(error),
+        });
+        throw error;
+      } finally {
+        span.end();
+      }
+    }),
 });
 
 const weatherWorkflow = createWorkflow({
