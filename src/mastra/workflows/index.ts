@@ -1,12 +1,15 @@
 import { openai } from '@ai-sdk/openai';
 import { Agent } from '@mastra/core/agent';
 import { createStep, createWorkflow } from '@mastra/core/workflows';
+import { SpanStatusCode, trace } from '@opentelemetry/api';
 import { z } from 'zod';
 
 const llm = openai('gpt-4o');
+const tracer = trace.getTracer('mastra-weather-workflow');
+const AGENT_NAME = 'Weather Agent';
 
 const agent = new Agent({
-  name: 'Weather Agent',
+  name: AGENT_NAME,
   model: llm,
   instructions: `
         You are a local activities and travel expert who excels at weather-based planning. Analyze the weather data and provide practical activity recommendations.
@@ -153,23 +156,46 @@ const planActivities = createStep({
       ${JSON.stringify(forecast, null, 2)}
       `;
 
-    const response = await agent.stream([
+    return await tracer.startActiveSpan(
+      'plan-activities',
       {
-        role: 'user',
-        content: prompt,
+        attributes: {
+          'gen_ai.system': 'openai',
+          'gen_ai.agent.name': AGENT_NAME,
+          'gen_ai.request.model': 'gpt-4o',
+          'gen_ai.operation.name': 'stream',
+        },
       },
-    ]);
+      async (span) => {
+        try {
+          const response = await agent.stream([
+            {
+              role: 'user',
+              content: prompt,
+            },
+          ]);
 
-    let activitiesText = '';
+          let activitiesText = '';
 
-    for await (const chunk of response.textStream) {
-      process.stdout.write(chunk);
-      activitiesText += chunk;
-    }
+          for await (const chunk of response.textStream) {
+            process.stdout.write(chunk);
+            activitiesText += chunk;
+          }
 
-    return {
-      activities: activitiesText,
-    };
+          span.setAttribute('gen_ai.response.completion_length', activitiesText.length);
+
+          return {
+            activities: activitiesText,
+          };
+        } catch (error) {
+          span.recordException(error as Error);
+          span.setStatus({ code: SpanStatusCode.ERROR });
+          throw error;
+        } finally {
+          span.end();
+        }
+      },
+    );
   },
 });
 
