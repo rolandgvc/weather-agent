@@ -40,6 +40,34 @@ const agent = new Agent({
         ⚠️ SPECIAL CONSIDERATIONS
         • [Any relevant weather warnings, UV index, wind conditions, etc.]
 
+        Example (single day):
+        📅 Monday, January 1, 2024
+        ═══════════════════════════
+
+        🌡️ WEATHER SUMMARY
+        • Conditions: Clear skies
+        • Temperature: 8°C/46°F to 14°C/57°F
+        • Precipitation: 10% chance
+
+        🌅 MORNING ACTIVITIES
+        Outdoor:
+        • Riverside Walk - Stroll along the Riverfront Trail
+          Best timing: 8:00–10:00 AM
+          Note: Bring a light jacket for the cool morning
+
+        🌞 AFTERNOON ACTIVITIES
+        Outdoor:
+        • Market Visit - Explore Pike Place Market
+          Best timing: 1:00–3:00 PM
+          Note: Mild temperatures make walking comfortable
+
+        🏠 INDOOR ALTERNATIVES
+        • Museum Stop - Seattle Art Museum
+          Ideal for: Sudden afternoon showers
+
+        ⚠️ SPECIAL CONSIDERATIONS
+        • Low UV index; light wind expected
+
         Guidelines:
         - Suggest 2-3 time-specific outdoor activities per day
         - Include 1-2 indoor backup options
