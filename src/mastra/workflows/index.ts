@@ -62,7 +62,34 @@ const forecastSchema = z.object({
   location: z.string(),
 });
 
+
+const geocodingSchema = z.object({
+  results: z
+    .array(
+      z.object({
+        latitude: z.number(),
+        longitude: z.number(),
+        name: z.string(),
+      }),
+    )
+    .min(1, 'Location not found'),
+});
+
+const weatherResponseSchema = z.object({
+  current: z.object({
+    time: z.string(),
+    precipitation: z.number(),
+    weathercode: z.number(),
+  }),
+  hourly: z.object({
+    precipitation_probability: z.array(z.number()).min(1),
+    temperature_2m: z.array(z.number()).min(1),
+  }),
+});
+
 function getWeatherCondition(code: number): string {
+
+
   const conditions: Record<number, string> = {
     0: 'Clear sky',
     1: 'Mainly clear',
@@ -98,38 +125,33 @@ const fetchWeather = createStep({
 
     const geocodingUrl = `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(inputData.city)}&count=1`;
     const geocodingResponse = await fetch(geocodingUrl);
-    const geocodingData = (await geocodingResponse.json()) as {
-      results: { latitude: number; longitude: number; name: string }[];
-    };
 
-    if (!geocodingData.results?.[0]) {
-      throw new Error(`Location '${inputData.city}' not found`);
+    if (!geocodingResponse.ok) {
+      throw new Error(
+        `Geocoding request failed for '${inputData.city}': ${geocodingResponse.status} ${geocodingResponse.statusText}`,
+      );
     }
 
+    const geocodingData = geocodingSchema.parse(await geocodingResponse.json());
     const { latitude, longitude, name } = geocodingData.results[0];
 
     const weatherUrl = `https://api.open-meteo.com/v1/forecast?latitude=${latitude}&longitude=${longitude}&current=precipitation,weathercode&timezone=auto,&hourly=precipitation_probability,temperature_2m`;
     const response = await fetch(weatherUrl);
-    const data = (await response.json()) as {
-      current: {
-        time: string;
-        precipitation: number;
-        weathercode: number;
-      };
-      hourly: {
-        precipitation_probability: number[];
-        temperature_2m: number[];
-      };
-    };
 
-    const forecast = {
+    if (!response.ok) {
+      throw new Error(`Forecast request failed for '${name}': ${response.status} ${response.statusText}`);
+    }
+
+    const data = weatherResponseSchema.parse(await response.json());
+
+    const forecast = forecastSchema.parse({
       date: new Date().toISOString(),
       maxTemp: Math.max(...data.hourly.temperature_2m),
       minTemp: Math.min(...data.hourly.temperature_2m),
       condition: getWeatherCondition(data.current.weathercode),
       precipitationChance: data.hourly.precipitation_probability.reduce((acc, curr) => Math.max(acc, curr), 0),
-      location: inputData.city,
-    };
+      location: name,
+    });
 
     return forecast;
   },
